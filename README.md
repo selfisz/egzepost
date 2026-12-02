@@ -53,4 +53,4 @@ Dane użytkownika: `localStorage` (`egzepost:user:v1`).
 
 ## Narzędzia
 
-- [`tools/DodajNowyWiersz.bas`](tools/DodajNowyWiersz.bas) — makropolecenie VBA do Excela (import do edytora VBA, uruchamia `DodajNowyWiersz`); niezwiązane z PWA.
+- [`tools/DodajNowyWiersz.txt`](tools/DodajNowyWiersz.txt) — makropolecenie VBA do Excela (`DodajNowyWiersz`); niezwiązane z PWA. Otwórz [raw](https://raw.githubusercontent.com/selfisz/egzepost/main/tools/DodajNowyWiersz.txt), zaznacz wszystko (Ctrl+A), skopiuj (Ctrl+C) i wklej do modułu w edytorze VBA.

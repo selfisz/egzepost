@@ -1,6 +1,3 @@
-Attribute VB_Name = "DodajNowyWiersz"
-Option Explicit
-
 Sub DodajNowyWiersz()
 
     Dim ws As Worksheet
