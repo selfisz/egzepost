@@ -53,4 +53,4 @@ Dane użytkownika: `localStorage` (`egzepost:user:v1`).
 
 ## Narzędzia
 
-- [`tools/podajnik-schowka.html`](tools/podajnik-schowka.html) — samodzielny, offline podajnik schowka (otwórz lokalnie lub z raw GitHub); niezwiązany z PWA.
+- [`tools/DodajNowyWiersz.bas`](tools/DodajNowyWiersz.bas) — makropolecenie VBA do Excela (import do edytora VBA, uruchamia `DodajNowyWiersz`); niezwiązane z PWA.
