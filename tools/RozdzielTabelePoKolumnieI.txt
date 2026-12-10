@@ -1,0 +1,164 @@
+Option Explicit
+
+Private Const SHEET_JEST As String = "Jest_w_I"
+Private Const SHEET_BRAK As String = "Brak_w_I"
+
+Sub RozdzielTabelePoKolumnieI()
+    Dim wb As Workbook
+    Dim wsSrc As Worksheet
+    Dim lastRowB As Long, lastRowI As Long
+    Dim arrData As Variant, arrI As Variant
+    Dim outJest() As Variant, outBrak() As Variant
+    Dim dictI As Object
+    Dim i As Long, c As Long
+    Dim countJest As Long, countBrak As Long, countSkipped As Long
+    Dim valText As String
+    Dim prevCalc As XlCalculation
+    Dim msg As String
+
+    Set wsSrc = ActiveSheet
+    Set wb = wsSrc.Parent
+
+    ' Zabezpieczenie przed przypadkowym uruchomieniem na arkuszu wynikowym
+    If wsSrc.Name = SHEET_JEST Or wsSrc.Name = SHEET_BRAK Then
+        MsgBox "Przejdź najpierw na arkusz źródłowy z tabelą A:I i uruchom makro ponownie.", _
+               vbExclamation, "Zły aktywny arkusz"
+        Exit Sub
+    End If
+
+    On Error GoTo ErrHandler
+    prevCalc = Application.Calculation
+    Application.ScreenUpdating = False
+    Application.Calculation = xlCalculationManual
+
+    lastRowB = OstatniWiersz(wsSrc, "B")
+    lastRowI = OstatniWiersz(wsSrc, "I")
+
+    If lastRowB < 2 Then GoTo Cleanup
+
+    ' Słownik wartości wzorcowych z kolumny I (bez rozróżniania wielkości liter)
+    Set dictI = CreateObject("Scripting.Dictionary")
+    dictI.CompareMode = 1 ' vbTextCompare
+
+    If lastRowI >= 2 Then
+        If lastRowI = 2 Then
+            ReDim arrI(1 To 1, 1 To 1)
+            arrI(1, 1) = wsSrc.Cells(2, "I").Value
+        Else
+            arrI = wsSrc.Range("I2:I" & lastRowI).Value
+        End If
+
+        For i = 1 To UBound(arrI, 1)
+            If Not IsError(arrI(i, 1)) Then
+                valText = Trim$(CStr(arrI(i, 1)))
+                If Len(valText) > 0 Then
+                    dictI(valText) = Empty
+                End If
+            End If
+        Next i
+    End If
+
+    ' Wczytanie całej tabeli A:H od wiersza 2
+    arrData = wsSrc.Range("A2:H" & lastRowB).Value
+
+    ReDim outJest(1 To UBound(arrData, 1), 1 To 8)
+    ReDim outBrak(1 To UBound(arrData, 1), 1 To 8)
+
+    For i = 1 To UBound(arrData, 1)
+        If IsError(arrData(i, 2)) Then
+            countSkipped = countSkipped + 1
+        Else
+            valText = Trim$(CStr(arrData(i, 2)))
+            If Len(valText) = 0 Then
+                countSkipped = countSkipped + 1
+            ElseIf dictI.Exists(valText) Then
+                countJest = countJest + 1
+                For c = 1 To 8
+                    outJest(countJest, c) = arrData(i, c)
+                Next c
+            Else
+                countBrak = countBrak + 1
+                For c = 1 To 8
+                    outBrak(countBrak, c) = arrData(i, c)
+                Next c
+            End If
+        End If
+    Next i
+
+    ' Utworzenie lub nadpisanie arkuszy wynikowych
+    ZapiszArkuszWynikowy wb, SHEET_JEST, wsSrc, outJest, countJest
+    ZapiszArkuszWynikowy wb, SHEET_BRAK, wsSrc, outBrak, countBrak
+
+    wsSrc.Activate
+
+Cleanup:
+    Application.CutCopyMode = False
+    Application.Calculation = prevCalc
+    Application.ScreenUpdating = True
+
+    If lastRowB < 2 Then
+        MsgBox "Brak danych w kolumnie B (od wiersza 2).", vbInformation, "Rozdzielanie tabeli"
+    Else
+        msg = "Gotowe!" & vbCrLf & vbCrLf & _
+              "Arkusz '" & SHEET_JEST & "': " & countJest & " wierszy" & vbCrLf & _
+              "Arkusz '" & SHEET_BRAK & "': " & countBrak & " wierszy"
+        If countSkipped > 0 Then
+            msg = msg & vbCrLf & "Pominięte (puste lub błąd w kol. B): " & countSkipped
+        End If
+        MsgBox msg, vbInformation, "Rozdzielanie tabeli"
+    End If
+    Exit Sub
+
+ErrHandler:
+    Application.CutCopyMode = False
+    Application.Calculation = prevCalc
+    Application.ScreenUpdating = True
+    MsgBox "Wystąpił błąd (" & Err.Number & "): " & Err.Description, vbCritical, "Błąd makra"
+End Sub
+
+Private Sub ZapiszArkuszWynikowy(ByVal wb As Workbook, ByVal sheetName As String, _
+                                 ByVal wsSrc As Worksheet, ByRef dataArr As Variant, _
+                                 ByVal rowCount As Long)
+    Dim wsDest As Worksheet
+    Dim c As Long
+
+    On Error Resume Next
+    Set wsDest = wb.Worksheets(sheetName)
+    On Error GoTo 0
+
+    If wsDest Is Nothing Then
+        Set wsDest = wb.Worksheets.Add(After:=wb.Worksheets(wb.Worksheets.Count))
+        wsDest.Name = sheetName
+    Else
+        wsDest.Cells.Clear
+    End If
+
+    ' Nagłówki A1:H1 wraz z formatowaniem i szerokościami kolumn
+    wsSrc.Range("A1:H1").Copy
+    wsDest.Range("A1").PasteSpecial xlPasteAll
+
+    For c = 1 To 8
+        wsDest.Columns(c).ColumnWidth = wsSrc.Columns(c).ColumnWidth
+    Next c
+
+    ' Zrzut danych z zachowaniem formatów (daty, kwoty, tekst @) z wiersza 2
+    If rowCount > 0 Then
+        wsSrc.Range("A2:H2").Copy
+        wsDest.Range("A2").Resize(rowCount, 8).PasteSpecial xlPasteFormats
+        Application.CutCopyMode = False
+        wsDest.Range("A2").Resize(rowCount, 8).Value = dataArr
+    Else
+        Application.CutCopyMode = False
+    End If
+End Sub
+
+Private Function OstatniWiersz(ByVal ws As Worksheet, ByVal colLetter As String) As Long
+    Dim fCell As Range
+    Set fCell = ws.Columns(colLetter).Find(What:="*", LookIn:=xlFormulas, _
+                                           SearchOrder:=xlByRows, SearchDirection:=xlPrevious)
+    If Not fCell Is Nothing Then
+        OstatniWiersz = fCell.Row
+    Else
+        OstatniWiersz = 0
+    End If
+End Function
