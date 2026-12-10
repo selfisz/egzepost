@@ -1,0 +1,499 @@
+' ==============================================================================
+' 7. GŁÓWNY ORKIESTRATOR ZRBA (RAPORT B04 vs SEE.11 i SEE.18)
+'
+' B04 (.xlsx):
+'   Wiersz 1 = usuwany
+'   Wiersz 2 = nagłówki
+'   Od wiersza 3 = dane
+'   C (3) = NIP, D (4) = PESEL, N (14) = 8-cyfrowy kod NBP, O (15) = nazwa banku
+'   Kolumny H-M (8-13) oraz P-Q (16-17) = usuwane z wyniku
+'
+' LOGIKA:
+'   1. Sprawdzamy PESEL i NIP w SEE.11 (musi istnieć; blokada przy C=T/TAK lub N=W/W1).
+'   2. Odrzucamy wyłącznie banki już zajęte w SEE.18 (K <> W/W1) dla tej osoby.
+'   3. Deduplikacja: 1 wiersz = 1 osoba + 1 znormalizowany bank (np. 25x Alior -> 1x Alior).
+' ==============================================================================
+Sub AnalizujZRBA()
+
+    Dim fso As Object
+    Dim file As Object
+    Dim pZrzutnia As String
+    Dim plikB04 As String
+    Dim plikSEE11 As String
+    Dim plikSEE18 As String
+    Dim fName As String
+
+    pZrzutnia = "A:\Automaty\1_Zrzutnia\"
+    Set fso = CreateObject("Scripting.FileSystemObject")
+
+    If Not fso.FolderExists(pZrzutnia) Then
+        MsgBox "Nie znaleziono folderu Zrzutnia:" & vbCrLf & pZrzutnia, vbCritical, "ZRBA"
+        Exit Sub
+    End If
+
+    ' ==========================================================================
+    ' WYSZUKIWANIE PLIKÓW W ZRZUTNI
+    ' ==========================================================================
+    For Each file In fso.GetFolder(pZrzutnia).Files
+        fName = UCase(file.Name)
+
+        If Left(fName, 2) <> "~$" Then
+            If InStr(fName, "B04") > 0 And InStr(fName, ".XLS") > 0 Then
+                plikB04 = file.Path
+            End If
+
+            If InStr(fName, "SEE.11") > 0 _
+               Or InStr(fName, "SEE_11") > 0 _
+               Or InStr(fName, "SEE 11") > 0 _
+               Or InStr(fName, "SEE11") > 0 Then
+                plikSEE11 = file.Path
+            End If
+
+            If InStr(fName, "SEE.18") > 0 _
+               Or InStr(fName, "SEE_18") > 0 _
+               Or InStr(fName, "SEE 18") > 0 _
+               Or InStr(fName, "SEE18") > 0 Then
+                plikSEE18 = file.Path
+            End If
+        End If
+    Next file
+
+    If plikB04 = "" Or plikSEE11 = "" Or plikSEE18 = "" Then
+        MsgBox "Brakuje plików w Zrzutni." & vbCrLf & vbCrLf & _
+               "B04: " & IIf(plikB04 <> "", "OK", "BRAK") & vbCrLf & _
+               "SEE.11: " & IIf(plikSEE11 <> "", "OK", "BRAK") & vbCrLf & _
+               "SEE.18: " & IIf(plikSEE18 <> "", "OK", "BRAK"), vbCritical, "ZRBA"
+        Exit Sub
+    End If
+
+    Application.ScreenUpdating = False
+    Application.Calculation = xlCalculationManual
+    Application.DisplayAlerts = False
+
+    On Error GoTo BladZRBA
+
+    Dim wb As Workbook
+    Dim ws As Worksheet
+    Dim lRow As Long
+    Dim lCol As Long
+    Dim i As Long
+    Dim c As Long
+    Dim arrData As Variant
+
+    ' ==========================================================================
+    ' 1. TARCZA SEE.11 (F = NIP, G = PESEL, C = T/TAK, N = W/W1)
+    ' ==========================================================================
+    Dim dictSEE11Istnieje As Object
+    Dim dictSEE11Odrzucone As Object
+    Set dictSEE11Istnieje = CreateObject("Scripting.Dictionary")
+    Set dictSEE11Odrzucone = CreateObject("Scripting.Dictionary")
+    dictSEE11Istnieje.CompareMode = vbTextCompare
+    dictSEE11Odrzucone.CompareMode = vbTextCompare
+
+    Dim nip As String
+    Dim pesel As String
+    Dim klasC As String
+    Dim klasN As String
+    Dim czyBlokada As Boolean
+
+    Set wb = Workbooks.Open(plikSEE11, ReadOnly:=True)
+    Set ws = wb.Sheets(1)
+    lRow = ws.UsedRange.Rows.Count + ws.UsedRange.Row - 1
+    lCol = ws.UsedRange.Columns.Count + ws.UsedRange.Column - 1
+    If lRow < 2 Then lRow = 2
+    If lCol < 14 Then lCol = 14
+    arrData = ws.Range(ws.Cells(1, 1), ws.Cells(lRow, lCol)).Value
+    wb.Close False
+    Set wb = Nothing
+
+    For i = 2 To UBound(arrData, 1)
+        nip = CleanNIP(GetStr(arrData(i, 6)))
+        pesel = CleanPESEL(GetStr(arrData(i, 7)))
+
+        If Len(nip) >= 9 Or pesel <> "" Then
+            klasC = UCase(Trim(GetStr(arrData(i, 3))))
+            klasC = Replace(klasC, " ", "")
+            klasC = Replace(klasC, "-", "")
+
+            klasN = UCase(Trim(GetStr(arrData(i, 14))))
+            klasN = Replace(klasN, " ", "")
+            klasN = Replace(klasN, "-", "")
+
+            czyBlokada = (klasC = "T" Or klasC = "TAK" Or klasN = "W" Or klasN = "W1")
+
+            If Len(nip) >= 9 Then
+                dictSEE11Istnieje("N|" & nip) = True
+                If czyBlokada Then dictSEE11Odrzucone("N|" & nip) = True
+            End If
+
+            If pesel <> "" Then
+                dictSEE11Istnieje("P|" & pesel) = True
+                If czyBlokada Then dictSEE11Odrzucone("P|" & pesel) = True
+            End If
+        End If
+    Next i
+    Erase arrData
+
+    ' ==========================================================================
+    ' 2. TARCZA SEE.18 (G = NIP, H = PESEL, K = klasyfikacja, L = bank)
+    ' ==========================================================================
+    Dim dictSEE18Zajete As Object
+    Set dictSEE18Zajete = CreateObject("Scripting.Dictionary")
+    dictSEE18Zajete.CompareMode = vbTextCompare
+
+    Dim klasK As String
+    Dim bank As String
+
+    Set wb = Workbooks.Open(plikSEE18, ReadOnly:=True)
+    Set ws = wb.Sheets(1)
+    lRow = ws.UsedRange.Rows.Count + ws.UsedRange.Row - 1
+    lCol = ws.UsedRange.Columns.Count + ws.UsedRange.Column - 1
+    If lRow < 2 Then lRow = 2
+    If lCol < 12 Then lCol = 12
+    arrData = ws.Range(ws.Cells(1, 1), ws.Cells(lRow, lCol)).Value
+    wb.Close False
+    Set wb = Nothing
+
+    For i = 2 To UBound(arrData, 1)
+        klasK = UCase(Trim(GetStr(arrData(i, 11))))
+        klasK = Replace(klasK, " ", "")
+        klasK = Replace(klasK, "-", "")
+
+        If klasK <> "W" And klasK <> "W1" Then
+            bank = NormalizujBankZRBA("", GetStr(arrData(i, 12)))
+
+            If bank <> "" Then
+                nip = CleanNIP(GetStr(arrData(i, 7)))
+                pesel = CleanPESEL(GetStr(arrData(i, 8)))
+
+                If Len(nip) >= 9 Then dictSEE18Zajete("N|" & nip & "|" & bank) = True
+                If pesel <> "" Then dictSEE18Zajete("P|" & pesel & "|" & bank) = True
+            End If
+        End If
+    Next i
+    Erase arrData
+
+    ' ==========================================================================
+    ' 3. WCZYTANIE RAPORTU B04
+    ' ==========================================================================
+    Dim arrB04 As Variant
+
+    Set wb = Workbooks.Open(plikB04, ReadOnly:=True)
+    Set ws = wb.Sheets(1)
+    lRow = ws.UsedRange.Rows.Count + ws.UsedRange.Row - 1
+    lCol = ws.UsedRange.Columns.Count + ws.UsedRange.Column - 1
+    If lCol < 15 Then lCol = 15
+
+    If lRow < 3 Then
+        wb.Close False
+        Set wb = Nothing
+        MsgBox "Raport B04 nie zawiera wierszy z danymi (od wiersza 3).", vbExclamation, "ZRBA"
+        GoTo CleanUpZRBA
+    End If
+
+    arrB04 = ws.Range(ws.Cells(1, 1), ws.Cells(lRow, lCol)).Value
+    wb.Close False
+    Set wb = Nothing
+
+    ' ==========================================================================
+    ' 4. FILTROWANIE I DEDUPLIKACJA (BEZ WIERSZA 1 ORAZ KOLUMN H-M i P-Q)
+    ' ==========================================================================
+    Dim colsOut As Long
+    colsOut = 0
+    For c = 1 To UBound(arrB04, 2)
+        If c <= 7 Or c = 14 Or c = 15 Or c >= 18 Then
+            colsOut = colsOut + 1
+        End If
+    Next c
+
+    Dim arrOut() As Variant
+    ReDim arrOut(1 To UBound(arrB04, 1), 1 To colsOut)
+
+    Dim dictDodane As Object
+    Set dictDodane = CreateObject("Scripting.Dictionary")
+    dictDodane.CompareMode = vbTextCompare
+
+    Dim outRow As Long
+    Dim outCol As Long
+    Dim kodNBP As String
+    Dim nazwaBanku As String
+    Dim normBank As String
+
+    Dim maNIP As Boolean
+    Dim maPESEL As Boolean
+    Dim jestWSEE11 As Boolean
+    Dim odrzSEE11 As Boolean
+    Dim zajetySEE18 As Boolean
+    Dim juzDodany As Boolean
+
+    Dim statWierszeB04 As Long
+    Dim statBezID As Long
+    Dim statBrakSEE11 As Long
+    Dim statOdrzSEE11 As Long
+    Dim statBezBanku As Long
+    Dim statZajeteSEE18 As Long
+    Dim statDuplikaty As Long
+    Dim statWynik As Long
+
+    ' Nagłówki z wiersza 2 B04 -> wiersz 1 wyniku
+    outRow = 1
+    outCol = 1
+    For c = 1 To UBound(arrB04, 2)
+        If c <= 7 Or c = 14 Or c = 15 Or c >= 18 Then
+            arrOut(outRow, outCol) = arrB04(2, c)
+            outCol = outCol + 1
+        End If
+    Next c
+
+    ' Dane od wiersza 3
+    For i = 3 To UBound(arrB04, 1)
+        If GetStr(arrB04(i, 1)) = "" _
+           And GetStr(arrB04(i, 3)) = "" _
+           And GetStr(arrB04(i, 4)) = "" _
+           And GetStr(arrB04(i, 14)) = "" _
+           And GetStr(arrB04(i, 15)) = "" Then
+            GoTo SkipRowZRBA
+        End If
+
+        statWierszeB04 = statWierszeB04 + 1
+
+        nip = CleanNIP(GetStr(arrB04(i, 3)))
+        pesel = CleanPESEL(GetStr(arrB04(i, 4)))
+        maNIP = (Len(nip) >= 9)
+        maPESEL = (pesel <> "")
+
+        If Not maNIP And Not maPESEL Then
+            statBezID = statBezID + 1
+            GoTo SkipRowZRBA
+        End If
+
+        ' Sito SEE.11: obecność (PESEL lub NIP) oraz brak blokady na którymkolwiek ID
+        jestWSEE11 = (maPESEL And dictSEE11Istnieje.Exists("P|" & pesel)) _
+                     Or (maNIP And dictSEE11Istnieje.Exists("N|" & nip))
+
+        If Not jestWSEE11 Then
+            statBrakSEE11 = statBrakSEE11 + 1
+            GoTo SkipRowZRBA
+        End If
+
+        odrzSEE11 = (maPESEL And dictSEE11Odrzucone.Exists("P|" & pesel)) _
+                    Or (maNIP And dictSEE11Odrzucone.Exists("N|" & nip))
+
+        If odrzSEE11 Then
+            statOdrzSEE11 = statOdrzSEE11 + 1
+            GoTo SkipRowZRBA
+        End If
+
+        ' Rozpoznanie banku (priorytet: kod NBP z kol. N -> fallback: nazwa z kol. O)
+        kodNBP = GetStr(arrB04(i, 14))
+        nazwaBanku = GetStr(arrB04(i, 15))
+        normBank = NormalizujBankZRBA(kodNBP, nazwaBanku)
+
+        If normBank = "" Then
+            statBezBanku = statBezBanku + 1
+            GoTo SkipRowZRBA
+        End If
+
+        ' Sito SEE.18: odrzucamy tylko konkretny zajęty bank
+        zajetySEE18 = (maPESEL And dictSEE18Zajete.Exists("P|" & pesel & "|" & normBank)) _
+                      Or (maNIP And dictSEE18Zajete.Exists("N|" & nip & "|" & normBank))
+
+        If zajetySEE18 Then
+            statZajeteSEE18 = statZajeteSEE18 + 1
+            GoTo SkipRowZRBA
+        End If
+
+        ' Deduplikacja: 1 osoba + 1 bank = maksymalnie 1 wiersz
+        juzDodany = (maPESEL And dictDodane.Exists("P|" & pesel & "|" & normBank)) _
+                    Or (maNIP And dictDodane.Exists("N|" & nip & "|" & normBank))
+
+        If juzDodany Then
+            statDuplikaty = statDuplikaty + 1
+            GoTo SkipRowZRBA
+        End If
+
+        If maPESEL Then dictDodane("P|" & pesel & "|" & normBank) = True
+        If maNIP Then dictDodane("N|" & nip & "|" & normBank) = True
+
+        outRow = outRow + 1
+        statWynik = statWynik + 1
+        outCol = 1
+
+        For c = 1 To UBound(arrB04, 2)
+            If c <= 7 Or c = 14 Or c = 15 Or c >= 18 Then
+                If c = 3 Then
+                    arrOut(outRow, outCol) = GetStr(arrB04(i, c))
+                ElseIf c = 4 Then
+                    arrOut(outRow, outCol) = IIf(maPESEL, pesel, GetStr(arrB04(i, c)))
+                ElseIf c = 14 Then
+                    arrOut(outRow, outCol) = kodNBP
+                Else
+                    arrOut(outRow, outCol) = arrB04(i, c)
+                End If
+                outCol = outCol + 1
+            End If
+        Next c
+
+SkipRowZRBA:
+    Next i
+    Erase arrB04
+
+    ' ==========================================================================
+    ' 5. DIAGNOSTYKA I WYGENEROWANIE ARKUSZA (TRYB ASYSTENTA)
+    ' ==========================================================================
+    Dim komunikat As String
+    komunikat = "ZRBA (B04) – diagnostyka"
+    komunikat = komunikat & vbCrLf & String(55, "-")
+    komunikat = komunikat & vbCrLf & "Wiersze danych w B04: " & statWierszeB04
+    komunikat = komunikat & vbCrLf & "Odrzucone – brak poprawnego PESEL/NIP: " & statBezID
+    komunikat = komunikat & vbCrLf & "Odrzucone – brak w SEE.11: " & statBrakSEE11
+    komunikat = komunikat & vbCrLf & "Odrzucone – blokada SEE.11 (T/W/W1): " & statOdrzSEE11
+    komunikat = komunikat & vbCrLf & "Pominięte – brak kodu/nazwy banku: " & statBezBanku
+    komunikat = komunikat & vbCrLf & "Odrzucone – bank już zajęty w SEE.18: " & statZajeteSEE18
+    komunikat = komunikat & vbCrLf & "Usunięte duplikaty (ten sam bank u osoby): " & statDuplikaty
+    komunikat = komunikat & vbCrLf & "Wynik końcowy (unikalne banki do zajęcia): " & statWynik
+
+    If outRow < 2 Then
+        MsgBox komunikat & vbCrLf & vbCrLf & "Żaden rekord nie przeszedł filtrów ZRBA.", _
+               vbExclamation, "ZRBA – wynik 0"
+        GoTo CleanUpZRBA
+    End If
+
+    Dim wbOut As Workbook
+    Dim wsOut As Worksheet
+    Set wbOut = Workbooks.Add
+    Set wsOut = wbOut.Sheets(1)
+
+    ' Zabezpieczenie C (NIP), D (PESEL) i H (kod NBP z kol. N) przed formatem naukowym
+    wsOut.Columns("C:D").NumberFormat = "@"
+    wsOut.Columns("H").NumberFormat = "@"
+    wsOut.Range("A1").Resize(outRow, colsOut).Value = arrOut
+
+    Call Silnik_Wyglad(wsOut)
+
+    wbOut.Activate
+    MsgBox komunikat & vbCrLf & vbCrLf & _
+           "WYNIK GOTOWY NA EKRANIE!" & vbCrLf & _
+           "Wciśnij CTRL+S (Zapisz jako) do folderu 3_Wyniki i wybierz klasyfikację Greenmod.", _
+           vbInformation, "ZRBA – Tryb Asystenta"
+
+CleanUpZRBA:
+    Application.Calculation = xlCalculationAutomatic
+    Application.ScreenUpdating = True
+    Application.DisplayAlerts = True
+    Set dictSEE11Istnieje = Nothing
+    Set dictSEE11Odrzucone = Nothing
+    Set dictSEE18Zajete = Nothing
+    Set dictDodane = Nothing
+    Exit Sub
+
+BladZRBA:
+    On Error Resume Next
+    If Not wb Is Nothing Then wb.Close False
+    On Error GoTo 0
+    Application.Calculation = xlCalculationAutomatic
+    Application.ScreenUpdating = True
+    Application.DisplayAlerts = True
+    MsgBox "Błąd podczas analizy ZRBA:" & vbCrLf & vbCrLf & _
+           Err.Number & " - " & Err.Description, vbCritical, "ZRBA – błąd"
+
+End Sub
+
+
+' ==============================================================================
+' FUNKCJA POMOCNICZA ZRBA: NORMALIZACJA BANKU PO KODZIE NBP + SKRÓTACH Z B04
+' ==============================================================================
+Function NormalizujBankZRBA(ByVal kodNBP As String, ByVal nazwaBanku As String) As String
+    Dim kod As String
+    Dim kod4 As String
+    Dim nazwa As String
+    Dim prefiks As String
+    Dim posSlash As Long
+
+    ' 1. PRIORYTET: 8-cyfrowy numer rozliczeniowy (kolumna N)
+    kod = CleanCyfry(kodNBP)
+
+    If Len(kod) >= 8 Then
+        Select Case Left(kod, 8)
+            Case "30000065": NormalizujBankZRBA = "SKOK_STEFCZYK": Exit Function
+            Case "30000079": NormalizujBankZRBA = "SKOK_KRAKOWSKA": Exit Function
+            Case "30000061": NormalizujBankZRBA = "SKOK_CHMIELEWSKIEGO": Exit Function
+            Case "30000115": NormalizujBankZRBA = "SKOK_CENTRUM": Exit Function
+        End Select
+    End If
+
+    If Len(kod) >= 4 Then
+        kod4 = Left(kod, 4)
+        Select Case kod4
+            ' Banki komercyjne (zgodne ze słownikiem NormalizujNazweBanku)
+            Case "1020": NormalizujBankZRBA = "PKOBP": Exit Function
+            Case "1030": NormalizujBankZRBA = "CITI": Exit Function
+            Case "1050": NormalizujBankZRBA = "ING": Exit Function
+            Case "1060", "2490": NormalizujBankZRBA = "ALIOR": Exit Function
+            Case "1090": NormalizujBankZRBA = "ERSTE": Exit Function
+            Case "1130": NormalizujBankZRBA = "BGK": Exit Function
+            Case "1140": NormalizujBankZRBA = "MBANK": Exit Function
+            Case "1160": NormalizujBankZRBA = "MILLENNIUM": Exit Function
+            Case "1240", "1950": NormalizujBankZRBA = "PEKAO": Exit Function
+            Case "1320": NormalizujBankZRBA = "POCZTOWY": Exit Function
+            Case "1540": NormalizujBankZRBA = "BOS": Exit Function
+            Case "1560", "2480": NormalizujBankZRBA = "VELO": Exit Function
+            Case "1600", "1750", "2030": NormalizujBankZRBA = "BNP": Exit Function
+            Case "1680": NormalizujBankZRBA = "PLUS_BANK": Exit Function
+            Case "1930": NormalizujBankZRBA = "BPS": Exit Function
+            Case "1940": NormalizujBankZRBA = "CA": Exit Function
+            Case "2120": NormalizujBankZRBA = "SANTANDER_CONSUMER": Exit Function
+            Case "2530": NormalizujBankZRBA = "NEST": Exit Function
+
+            ' Banki spółdzielcze z Twojego słownika
+            Case "8128": NormalizujBankZRBA = "BS_SUCHABESKIDZKA": Exit Function
+            Case "8436": NormalizujBankZRBA = "BS_MIKOLOW": Exit Function
+            Case "8450": NormalizujBankZRBA = "BS_WOLBROM": Exit Function
+            Case "8581": NormalizujBankZRBA = "PBS_SWIDWIN": Exit Function
+            Case "8591": NormalizujBankZRBA = "KBS": Exit Function
+            Case "8600": NormalizujBankZRBA = "BS_SKAWINA": Exit Function
+            Case "8612": NormalizujBankZRBA = "BS_KRZESZOWICE": Exit Function
+            Case "8614": NormalizujBankZRBA = "BS_SLOMNIKI": Exit Function
+            Case "8619": NormalizujBankZRBA = "MBS": Exit Function
+            Case "8804": NormalizujBankZRBA = "BS_LIMANOWA": Exit Function
+            Case "8808": NormalizujBankZRBA = "BS_MSZANADOLNA": Exit Function
+            Case "9430": NormalizujBankZRBA = "BS_NADSANSKI": Exit Function
+            Case "9462": NormalizujBankZRBA = "BS_DABROWATARNOWSKA": Exit Function
+        End Select
+    End If
+
+    ' 2. PLAN B: skrót przed znakiem "/" z kolumny O (np. EBP / ..., INGBSK / ..., PKO / ...)
+    nazwa = UCase(Trim(GetStr(nazwaBanku)))
+    If nazwa = "" Then
+        NormalizujBankZRBA = ""
+        Exit Function
+    End If
+
+    posSlash = InStr(nazwa, "/")
+    If posSlash > 1 Then
+        prefiks = Trim(Left(nazwa, posSlash - 1))
+    Else
+        prefiks = nazwa
+    End If
+
+    Select Case prefiks
+        Case "EBP": NormalizujBankZRBA = "ERSTE": Exit Function
+        Case "INGBSK", "ING": NormalizujBankZRBA = "ING": Exit Function
+        Case "PKO", "PKOBP": NormalizujBankZRBA = "PKOBP": Exit Function
+        Case "PEKAO": NormalizujBankZRBA = "PEKAO": Exit Function
+        Case "ALIOR": NormalizujBankZRBA = "ALIOR": Exit Function
+        Case "NEST": NormalizujBankZRBA = "NEST": Exit Function
+        Case "MBANK": NormalizujBankZRBA = "MBANK": Exit Function
+        Case "MILLENNIUM", "MILENIUM": NormalizujBankZRBA = "MILLENNIUM": Exit Function
+        Case "BNP": NormalizujBankZRBA = "BNP": Exit Function
+        Case "VELO", "GETIN": NormalizujBankZRBA = "VELO": Exit Function
+        Case "POCZTOWY": NormalizujBankZRBA = "POCZTOWY": Exit Function
+        Case "CA": NormalizujBankZRBA = "CA": Exit Function
+        Case "BPS": NormalizujBankZRBA = "BPS": Exit Function
+        Case "SCB": NormalizujBankZRBA = "SANTANDER_CONSUMER": Exit Function
+        Case "BOS", "BOŚ": NormalizujBankZRBA = "BOS": Exit Function
+    End Select
+
+    ' 3. OSTATECZNY FALLBACK: Twój główny słownik nazw banków
+    NormalizujBankZRBA = NormalizujNazweBanku(nazwa)
+End Function
