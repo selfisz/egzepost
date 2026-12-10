@@ -53,4 +53,4 @@ Dane użytkownika: `localStorage` (`egzepost:user:v1`).
 
 ## Narzędzia
 
-- [`tools/DodajNowyWiersz.txt`](tools/DodajNowyWiersz.txt) — makropolecenie VBA do Excela (`DodajNowyWiersz`); niezwiązane z PWA. Otwórz [raw](https://raw.githubusercontent.com/selfisz/egzepost/main/tools/DodajNowyWiersz.txt), zaznacz wszystko (Ctrl+A), skopiuj (Ctrl+C) i wklej do modułu w edytorze VBA.
+- [`tools/PorownajKolumnyAiB.txt`](tools/PorownajKolumnyAiB.txt) — makropolecenie VBA do Excela (`PorownajKolumnyAiB`); niezwiązane z PWA. Otwórz [raw](https://raw.githubusercontent.com/selfisz/egzepost/main/tools/PorownajKolumnyAiB.txt), zaznacz wszystko (Ctrl+A), skopiuj (Ctrl+C) i wklej do modułu w edytorze VBA.
