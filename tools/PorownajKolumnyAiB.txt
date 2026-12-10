@@ -1,0 +1,118 @@
+Option Explicit
+
+Sub PorownajKolumnyAiB()
+    Dim ws As Worksheet
+    Dim lastRowA As Long, lastRowB As Long, lastRowC As Long, lastRowD As Long
+    Dim arrA As Variant, arrB As Variant
+    Dim outC() As String, outD() As String
+    Dim dictB As Object, dictSeenA As Object
+    Dim i As Long, countC As Long, countD As Long
+    Dim valText As String
+    Dim prevCalc As XlCalculation
+
+    Set ws = ActiveSheet
+
+    On Error GoTo ErrHandler
+    prevCalc = Application.Calculation
+    Application.ScreenUpdating = False
+    Application.Calculation = xlCalculationManual
+
+    ' Czyszczenie poprzednich wyników od wiersza 2 (nagłówki w wierszu 1 zostają)
+    lastRowC = ws.Cells(ws.Rows.Count, "C").End(xlUp).Row
+    lastRowD = ws.Cells(ws.Rows.Count, "D").End(xlUp).Row
+    If lastRowC >= 2 Then ws.Range("C2:C" & lastRowC).ClearContents
+    If lastRowD >= 2 Then ws.Range("D2:D" & lastRowD).ClearContents
+
+    lastRowA = ws.Cells(ws.Rows.Count, "A").End(xlUp).Row
+    lastRowB = ws.Cells(ws.Rows.Count, "B").End(xlUp).Row
+
+    If lastRowA < 2 Then GoTo Cleanup
+
+    ' Słownik wartości z kolumny B (bez rozróżniania wielkości liter)
+    Set dictB = CreateObject("Scripting.Dictionary")
+    dictB.CompareMode = 1 ' vbTextCompare
+
+    If lastRowB >= 2 Then
+        If lastRowB = 2 Then
+            ReDim arrB(1 To 1, 1 To 1)
+            arrB(1, 1) = ws.Cells(2, "B").Value
+        Else
+            arrB = ws.Range("B2:B" & lastRowB).Value
+        End If
+
+        For i = 1 To UBound(arrB, 1)
+            If Not IsError(arrB(i, 1)) Then
+                valText = Trim$(CStr(arrB(i, 1)))
+                If Len(valText) > 0 Then
+                    dictB(valText) = Empty
+                End If
+            End If
+        Next i
+    End If
+
+    ' Wczytanie kolumny A
+    If lastRowA = 2 Then
+        ReDim arrA(1 To 1, 1 To 1)
+        arrA(1, 1) = ws.Cells(2, "A").Value
+    Else
+        arrA = ws.Range("A2:A" & lastRowA).Value
+    End If
+
+    ' Słownik do pilnowania unikatowości wyników z kolumny A
+    Set dictSeenA = CreateObject("Scripting.Dictionary")
+    dictSeenA.CompareMode = 1 ' vbTextCompare
+
+    ReDim outC(1 To UBound(arrA, 1), 1 To 1)
+    ReDim outD(1 To UBound(arrA, 1), 1 To 1)
+
+    For i = 1 To UBound(arrA, 1)
+        If Not IsError(arrA(i, 1)) Then
+            valText = Trim$(CStr(arrA(i, 1)))
+            If Len(valText) > 0 Then
+                If Not dictSeenA.Exists(valText) Then
+                    dictSeenA.Add valText, Empty
+                    If dictB.Exists(valText) Then
+                        countC = countC + 1
+                        outC(countC, 1) = valText
+                    Else
+                        countD = countD + 1
+                        outD(countD, 1) = valText
+                    End If
+                End If
+            End If
+        End If
+    Next i
+
+    ' Zrzut wyników jako tekst (ochrona zer wiodących i długich numerów)
+    If countC > 0 Then
+        With ws.Range("C2").Resize(countC, 1)
+            .NumberFormat = "@"
+            .Value = outC
+        End With
+    End If
+
+    If countD > 0 Then
+        With ws.Range("D2").Resize(countD, 1)
+            .NumberFormat = "@"
+            .Value = outD
+        End With
+    End If
+
+Cleanup:
+    Application.Calculation = prevCalc
+    Application.ScreenUpdating = True
+
+    If lastRowA < 2 Then
+        MsgBox "Brak danych w kolumnie A (od wiersza 2).", vbInformation, "Porównanie A i B"
+    Else
+        MsgBox "Gotowe!" & vbCrLf & vbCrLf & _
+               "Kolumna C (jest w B): " & countC & vbCrLf & _
+               "Kolumna D (brak w B): " & countD, vbInformation, "Porównanie A i B"
+    End If
+    Exit Sub
+
+ErrHandler:
+    Application.Calculation = prevCalc
+    Application.ScreenUpdating = True
+    MsgBox "Wystąpił błąd (" & Err.Number & "): " & Err.Description, vbCritical, "Błąd makra"
+End Sub
