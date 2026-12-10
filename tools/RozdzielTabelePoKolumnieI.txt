@@ -6,7 +6,7 @@ Private Const SHEET_BRAK As String = "Brak_w_I"
 Sub RozdzielTabelePoKolumnieI()
     Dim wb As Workbook
     Dim wsSrc As Worksheet
-    Dim lastRowB As Long, lastRowI As Long
+    Dim lastRowC As Long, lastRowI As Long
     Dim arrData As Variant, arrI As Variant
     Dim outJest() As Variant, outBrak() As Variant
     Dim dictI As Object
@@ -31,10 +31,10 @@ Sub RozdzielTabelePoKolumnieI()
     Application.ScreenUpdating = False
     Application.Calculation = xlCalculationManual
 
-    lastRowB = OstatniWiersz(wsSrc, "B")
+    lastRowC = OstatniWiersz(wsSrc, "C")
     lastRowI = OstatniWiersz(wsSrc, "I")
 
-    If lastRowB < 2 Then GoTo Cleanup
+    If lastRowC < 2 Then GoTo Cleanup
 
     ' Słownik wartości wzorcowych z kolumny I (bez rozróżniania wielkości liter)
     Set dictI = CreateObject("Scripting.Dictionary")
@@ -59,16 +59,17 @@ Sub RozdzielTabelePoKolumnieI()
     End If
 
     ' Wczytanie całej tabeli A:H od wiersza 2
-    arrData = wsSrc.Range("A2:H" & lastRowB).Value
+    arrData = wsSrc.Range("A2:H" & lastRowC).Value
 
     ReDim outJest(1 To UBound(arrData, 1), 1 To 8)
     ReDim outBrak(1 To UBound(arrData, 1), 1 To 8)
 
+    ' Sprawdzanie kolumny C (indeks 3 w zakresie A:H) względem kolumny I
     For i = 1 To UBound(arrData, 1)
-        If IsError(arrData(i, 2)) Then
+        If IsError(arrData(i, 3)) Then
             countSkipped = countSkipped + 1
         Else
-            valText = Trim$(CStr(arrData(i, 2)))
+            valText = Trim$(CStr(arrData(i, 3)))
             If Len(valText) = 0 Then
                 countSkipped = countSkipped + 1
             ElseIf dictI.Exists(valText) Then
@@ -96,14 +97,14 @@ Cleanup:
     Application.Calculation = prevCalc
     Application.ScreenUpdating = True
 
-    If lastRowB < 2 Then
-        MsgBox "Brak danych w kolumnie B (od wiersza 2).", vbInformation, "Rozdzielanie tabeli"
+    If lastRowC < 2 Then
+        MsgBox "Brak danych w kolumnie C (od wiersza 2).", vbInformation, "Rozdzielanie tabeli"
     Else
         msg = "Gotowe!" & vbCrLf & vbCrLf & _
-              "Arkusz '" & SHEET_JEST & "': " & countJest & " wierszy" & vbCrLf & _
-              "Arkusz '" & SHEET_BRAK & "': " & countBrak & " wierszy"
+              "Arkusz '" & SHEET_JEST & "' (C jest w I): " & countJest & " wierszy" & vbCrLf & _
+              "Arkusz '" & SHEET_BRAK & "' (C brak w I): " & countBrak & " wierszy"
         If countSkipped > 0 Then
-            msg = msg & vbCrLf & "Pominięte (puste lub błąd w kol. B): " & countSkipped
+            msg = msg & vbCrLf & "Pominięte (puste lub błąd w kol. C): " & countSkipped
         End If
         MsgBox msg, vbInformation, "Rozdzielanie tabeli"
     End If
