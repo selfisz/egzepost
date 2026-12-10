@@ -53,4 +53,4 @@ Dane użytkownika: `localStorage` (`egzepost:user:v1`).
 
 ## Narzędzia
 
-- [`tools/AutomatZWZP.txt`](tools/AutomatZWZP.txt) — makropolecenie VBA do Excela (`AutomatZWZP`); niezwiązane z PWA. Otwórz [raw](https://raw.githubusercontent.com/selfisz/egzepost/main/tools/AutomatZWZP.txt), zaznacz wszystko (Ctrl+A), skopiuj (Ctrl+C) i wklej do modułu w edytorze VBA.
+- [`tools/AnalizujZRBA.txt`](tools/AnalizujZRBA.txt) — makropolecenie VBA do Excela (`AnalizujZRBA`); niezwiązane z PWA. Otwórz [raw](https://raw.githubusercontent.com/selfisz/egzepost/main/tools/AnalizujZRBA.txt), zaznacz wszystko (Ctrl+A), skopiuj (Ctrl+C) i wklej do modułu w edytorze VBA.
