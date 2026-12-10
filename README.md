@@ -53,4 +53,4 @@ Dane użytkownika: `localStorage` (`egzepost:user:v1`).
 
 ## Narzędzia
 
-- [`tools/RozdzielTabelePoKolumnieI.txt`](tools/RozdzielTabelePoKolumnieI.txt) — makropolecenie VBA do Excela (`RozdzielTabelePoKolumnieI`); niezwiązane z PWA. Otwórz [raw](https://raw.githubusercontent.com/selfisz/egzepost/main/tools/RozdzielTabelePoKolumnieI.txt), zaznacz wszystko (Ctrl+A), skopiuj (Ctrl+C) i wklej do modułu w edytorze VBA.
+- [`tools/AutomatZWZP.txt`](tools/AutomatZWZP.txt) — makropolecenie VBA do Excela (`AutomatZWZP`); niezwiązane z PWA. Otwórz [raw](https://raw.githubusercontent.com/selfisz/egzepost/main/tools/AutomatZWZP.txt), zaznacz wszystko (Ctrl+A), skopiuj (Ctrl+C) i wklej do modułu w edytorze VBA.
