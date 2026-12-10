@@ -1,0 +1,502 @@
+' ==============================================================================
+' 6. GŁÓWNY ORKIESTRATOR ZWZP (RAPORT B04-58 vs SEE.11 i SEE.18)
+'
+' B04-58 (.xlsx):
+'   Wiersz 1 = usuwany
+'   Wiersz 2 = nagłówki
+'   Od wiersza 3 = dane
+'   C (3) = NIP, D (4) = PESEL, L (12) = pracodawca (dłużnik zajętej wierzytelności)
+'   Kolumny M-Q (13-17) = usuwane z wyniku
+'
+' LOGIKA:
+'   1. Osoba (PESEL) musi istnieć w SEE.11 i nie może mieć C=T/TAK ani N=W/W1.
+'   2. Jeśli choć jeden wiersz danej osoby w B04-58 ma pracodawcę obecnego już
+'      w SEE.18 (aktywne zajęcie, K <> W/W1) dla tego PESEL-a, odrzucane są
+'      WSZYSTKIE wiersze tej osoby.
+' ==============================================================================
+Sub AutomatZWZP()
+
+    Dim fso As Object
+    Dim file As Object
+    Dim pZrzutnia As String
+    Dim plikB04 As String
+    Dim plikSEE11 As String
+    Dim plikSEE18 As String
+    Dim fName As String
+
+    pZrzutnia = "A:\Automaty\1_Zrzutnia\"
+    Set fso = CreateObject("Scripting.FileSystemObject")
+
+    If Not fso.FolderExists(pZrzutnia) Then
+        MsgBox "Nie znaleziono folderu Zrzutnia:" & vbCrLf & pZrzutnia, vbCritical, "ZWZP"
+        Exit Sub
+    End If
+
+    ' ==========================================================================
+    ' WYSZUKIWANIE PLIKÓW W ZRZUTNI
+    ' ==========================================================================
+    For Each file In fso.GetFolder(pZrzutnia).Files
+        fName = UCase(file.Name)
+
+        If Left(fName, 2) <> "~$" Then
+            If (InStr(fName, "B04-58") > 0 _
+                Or InStr(fName, "B04_58") > 0 _
+                Or InStr(fName, "B04 58") > 0 _
+                Or InStr(fName, "B04") > 0) _
+               And InStr(fName, ".XLS") > 0 Then
+                plikB04 = file.Path
+            End If
+
+            If InStr(fName, "SEE.11") > 0 _
+               Or InStr(fName, "SEE_11") > 0 _
+               Or InStr(fName, "SEE 11") > 0 _
+               Or InStr(fName, "SEE11") > 0 Then
+                plikSEE11 = file.Path
+            End If
+
+            If InStr(fName, "SEE.18") > 0 _
+               Or InStr(fName, "SEE_18") > 0 _
+               Or InStr(fName, "SEE 18") > 0 _
+               Or InStr(fName, "SEE18") > 0 Then
+                plikSEE18 = file.Path
+            End If
+        End If
+    Next file
+
+    If plikB04 = "" Or plikSEE11 = "" Or plikSEE18 = "" Then
+        MsgBox "Brakuje plików w Zrzutni." & vbCrLf & vbCrLf & _
+               "B04-58: " & IIf(plikB04 <> "", "OK", "BRAK") & vbCrLf & _
+               "SEE.11: " & IIf(plikSEE11 <> "", "OK", "BRAK") & vbCrLf & _
+               "SEE.18: " & IIf(plikSEE18 <> "", "OK", "BRAK"), vbCritical, "ZWZP"
+        Exit Sub
+    End If
+
+    Application.ScreenUpdating = False
+    Application.Calculation = xlCalculationManual
+    Application.DisplayAlerts = False
+
+    On Error GoTo BladZWZP
+
+    Dim wb As Workbook
+    Dim ws As Worksheet
+    Dim lRow As Long
+    Dim lCol As Long
+    Dim i As Long
+    Dim c As Long
+    Dim arrData As Variant
+
+    ' ==========================================================================
+    ' 1. TARCZA SEE.11 (G = PESEL, C = T/TAK, N = W/W1)
+    ' ==========================================================================
+    Dim dictSEE11Istnieje As Object
+    Dim dictSEE11Odrzucone As Object
+    Set dictSEE11Istnieje = CreateObject("Scripting.Dictionary")
+    Set dictSEE11Odrzucone = CreateObject("Scripting.Dictionary")
+    dictSEE11Istnieje.CompareMode = vbTextCompare
+    dictSEE11Odrzucone.CompareMode = vbTextCompare
+
+    Dim pesel As String
+    Dim klasC As String
+    Dim klasN As String
+
+    Set wb = Workbooks.Open(plikSEE11, ReadOnly:=True)
+    Set ws = wb.Sheets(1)
+    lRow = ws.UsedRange.Rows.Count + ws.UsedRange.Row - 1
+    lCol = ws.UsedRange.Columns.Count + ws.UsedRange.Column - 1
+    If lRow < 2 Then lRow = 2
+    If lCol < 14 Then lCol = 14
+    arrData = ws.Range(ws.Cells(1, 1), ws.Cells(lRow, lCol)).Value
+    wb.Close False
+    Set wb = Nothing
+
+    For i = 2 To UBound(arrData, 1)
+        pesel = CleanPESEL(GetStr(arrData(i, 7)))
+
+        If pesel <> "" Then
+            dictSEE11Istnieje(pesel) = True
+
+            klasC = UCase(Trim(GetStr(arrData(i, 3))))
+            klasC = Replace(klasC, " ", "")
+            klasC = Replace(klasC, "-", "")
+
+            klasN = UCase(Trim(GetStr(arrData(i, 14))))
+            klasN = Replace(klasN, " ", "")
+            klasN = Replace(klasN, "-", "")
+
+            If klasC = "T" Or klasC = "TAK" Or klasN = "W" Or klasN = "W1" Then
+                dictSEE11Odrzucone(pesel) = True
+            End If
+        End If
+    Next i
+    Erase arrData
+
+    ' ==========================================================================
+    ' 2. TARCZA SEE.18 (H = PESEL, K = klasyfikacja, L = dłużnik zajętej wierzyt.)
+    ' ==========================================================================
+    Dim dictSEE18 As Object
+    Set dictSEE18 = CreateObject("Scripting.Dictionary")
+    dictSEE18.CompareMode = vbTextCompare
+
+    Dim colFirmy As Collection
+    Dim klasK As String
+    Dim nazwaFirmy As String
+
+    Set wb = Workbooks.Open(plikSEE18, ReadOnly:=True)
+    Set ws = wb.Sheets(1)
+    lRow = ws.UsedRange.Rows.Count + ws.UsedRange.Row - 1
+    lCol = ws.UsedRange.Columns.Count + ws.UsedRange.Column - 1
+    If lRow < 2 Then lRow = 2
+    If lCol < 12 Then lCol = 12
+    arrData = ws.Range(ws.Cells(1, 1), ws.Cells(lRow, lCol)).Value
+    wb.Close False
+    Set wb = Nothing
+
+    For i = 2 To UBound(arrData, 1)
+        pesel = CleanPESEL(GetStr(arrData(i, 8)))
+
+        If pesel <> "" Then
+            klasK = UCase(Trim(GetStr(arrData(i, 11))))
+            klasK = Replace(klasK, " ", "")
+            klasK = Replace(klasK, "-", "")
+
+            If klasK <> "W" And klasK <> "W1" Then
+                nazwaFirmy = CleanNazwaFirmy(GetStr(arrData(i, 12)))
+
+                If nazwaFirmy <> "" Then
+                    If Not dictSEE18.Exists(pesel) Then
+                        Set colFirmy = New Collection
+                        dictSEE18.Add pesel, colFirmy
+                    Else
+                        Set colFirmy = dictSEE18(pesel)
+                    End If
+                    colFirmy.Add nazwaFirmy
+                End If
+            End If
+        End If
+    Next i
+    Erase arrData
+
+    ' ==========================================================================
+    ' 3. WCZYTANIE RAPORTU B04-58
+    ' ==========================================================================
+    Dim arrB04 As Variant
+
+    Set wb = Workbooks.Open(plikB04, ReadOnly:=True)
+    Set ws = wb.Sheets(1)
+    lRow = ws.UsedRange.Rows.Count + ws.UsedRange.Row - 1
+    lCol = ws.UsedRange.Columns.Count + ws.UsedRange.Column - 1
+    If lCol < 12 Then lCol = 12
+
+    If lRow < 3 Then
+        wb.Close False
+        Set wb = Nothing
+        MsgBox "Raport B04-58 nie zawiera wierszy z danymi (od wiersza 3).", vbExclamation, "ZWZP"
+        GoTo CleanUpZWZP
+    End If
+
+    arrB04 = ws.Range(ws.Cells(1, 1), ws.Cells(lRow, lCol)).Value
+    wb.Close False
+    Set wb = Nothing
+
+    ' ==========================================================================
+    ' 4. PRZEBIEG 1: SKANOWANIE TRAFIEŃ W SEE.18 (BLOKADA CAŁEJ OSOBY)
+    ' ==========================================================================
+    Dim dictOdrzuceniSEE18 As Object
+    Set dictOdrzuceniSEE18 = CreateObject("Scripting.Dictionary")
+    dictOdrzuceniSEE18.CompareMode = vbTextCompare
+
+    Dim pracodawca As String
+
+    For i = 3 To UBound(arrB04, 1)
+        pesel = CleanPESEL(GetStr(arrB04(i, 4)))
+
+        If pesel <> "" Then
+            If Not dictOdrzuceniSEE18.Exists(pesel) Then
+                If dictSEE18.Exists(pesel) Then
+                    pracodawca = CleanNazwaFirmy(GetStr(arrB04(i, 12)))
+
+                    If pracodawca <> "" Then
+                        Set colFirmy = dictSEE18(pesel)
+                        If CzyPracodawcaZajety(pracodawca, colFirmy) Then
+                            dictOdrzuceniSEE18(pesel) = True
+                        End If
+                    End If
+                End If
+            End If
+        End If
+    Next i
+
+    ' ==========================================================================
+    ' 5. PRZEBIEG 2: BUDOWA TABLICY WYNIKOWEJ (BEZ WIERSZA 1 I KOLUMN M-Q)
+    ' ==========================================================================
+    Dim colsOut As Long
+    colsOut = 0
+    For c = 1 To UBound(arrB04, 2)
+        If c < 13 Or c > 17 Then
+            colsOut = colsOut + 1
+        End If
+    Next c
+
+    Dim arrOut() As Variant
+    ReDim arrOut(1 To UBound(arrB04, 1), 1 To colsOut)
+
+    Dim outRow As Long
+    Dim outCol As Long
+
+    Dim statWierszeB04 As Long
+    Dim statBezPESEL As Long
+    Dim statBrakSEE11 As Long
+    Dim statOdrzSEE11 As Long
+    Dim statOdrzWierszeSEE18 As Long
+    Dim statWynikWiersze As Long
+
+    ' Nagłówki z wiersza 2 B04-58 -> wiersz 1 wyniku
+    outRow = 1
+    outCol = 1
+    For c = 1 To UBound(arrB04, 2)
+        If c < 13 Or c > 17 Then
+            arrOut(outRow, outCol) = arrB04(2, c)
+            outCol = outCol + 1
+        End If
+    Next c
+
+    ' Dane od wiersza 3
+    For i = 3 To UBound(arrB04, 1)
+        If GetStr(arrB04(i, 1)) = "" _
+           And GetStr(arrB04(i, 3)) = "" _
+           And GetStr(arrB04(i, 4)) = "" _
+           And GetStr(arrB04(i, 12)) = "" Then
+            GoTo SkipRowZWZP
+        End If
+
+        statWierszeB04 = statWierszeB04 + 1
+        pesel = CleanPESEL(GetStr(arrB04(i, 4)))
+
+        If pesel = "" Then
+            statBezPESEL = statBezPESEL + 1
+            GoTo SkipRowZWZP
+        End If
+
+        If Not dictSEE11Istnieje.Exists(pesel) Then
+            statBrakSEE11 = statBrakSEE11 + 1
+            GoTo SkipRowZWZP
+        End If
+
+        If dictSEE11Odrzucone.Exists(pesel) Then
+            statOdrzSEE11 = statOdrzSEE11 + 1
+            GoTo SkipRowZWZP
+        End If
+
+        If dictOdrzuceniSEE18.Exists(pesel) Then
+            statOdrzWierszeSEE18 = statOdrzWierszeSEE18 + 1
+            GoTo SkipRowZWZP
+        End If
+
+        outRow = outRow + 1
+        statWynikWiersze = statWynikWiersze + 1
+        outCol = 1
+
+        For c = 1 To UBound(arrB04, 2)
+            If c < 13 Or c > 17 Then
+                If c = 4 Then
+                    arrOut(outRow, outCol) = pesel
+                ElseIf c = 3 Then
+                    arrOut(outRow, outCol) = GetStr(arrB04(i, c))
+                Else
+                    arrOut(outRow, outCol) = arrB04(i, c)
+                End If
+                outCol = outCol + 1
+            End If
+        Next c
+
+SkipRowZWZP:
+    Next i
+    Erase arrB04
+
+    ' ==========================================================================
+    ' 6. DIAGNOSTYKA I WYGENEROWANIE ARKUSZA (TRYB ASYSTENTA)
+    ' ==========================================================================
+    Dim komunikat As String
+    komunikat = "ZWZP (B04-58) – diagnostyka"
+    komunikat = komunikat & vbCrLf & String(55, "-")
+    komunikat = komunikat & vbCrLf & "Wiersze danych w B04-58: " & statWierszeB04
+    komunikat = komunikat & vbCrLf & "Odrzucone – brak poprawnego PESEL: " & statBezPESEL
+    komunikat = komunikat & vbCrLf & "Odrzucone – brak w SEE.11: " & statBrakSEE11
+    komunikat = komunikat & vbCrLf & "Odrzucone – blokada SEE.11 (T/W/W1): " & statOdrzSEE11
+    komunikat = komunikat & vbCrLf & "Odrzucone osoby przez SEE.18: " & dictOdrzuceniSEE18.Count & _
+                " (wierszy: " & statOdrzWierszeSEE18 & ")"
+    komunikat = komunikat & vbCrLf & "Wynik końcowy (wierszy do zajęcia): " & statWynikWiersze
+
+    If outRow < 2 Then
+        MsgBox komunikat & vbCrLf & vbCrLf & "Żaden rekord nie przeszedł filtrów ZWZP.", _
+               vbExclamation, "ZWZP – wynik 0"
+        GoTo CleanUpZWZP
+    End If
+
+    Dim wbOut As Workbook
+    Dim wsOut As Worksheet
+    Set wbOut = Workbooks.Add
+    Set wsOut = wbOut.Sheets(1)
+
+    ' Zabezpieczenie kolumn C (NIP) i D (PESEL) przed formatowaniem naukowym
+    wsOut.Columns("C:D").NumberFormat = "@"
+    wsOut.Range("A1").Resize(outRow, colsOut).Value = arrOut
+
+    Call Silnik_Wyglad(wsOut)
+
+    wbOut.Activate
+    MsgBox komunikat & vbCrLf & vbCrLf & _
+           "WYNIK GOTOWY NA EKRANIE!" & vbCrLf & _
+           "Wciśnij CTRL+S (Zapisz jako) do folderu 3_Wyniki i wybierz klasyfikację Greenmod.", _
+           vbInformation, "ZWZP – Tryb Asystenta"
+
+CleanUpZWZP:
+    Application.Calculation = xlCalculationAutomatic
+    Application.ScreenUpdating = True
+    Application.DisplayAlerts = True
+    Set dictSEE11Istnieje = Nothing
+    Set dictSEE11Odrzucone = Nothing
+    Set dictSEE18 = Nothing
+    Set dictOdrzuceniSEE18 = Nothing
+    Exit Sub
+
+BladZWZP:
+    On Error Resume Next
+    If Not wb Is Nothing Then wb.Close False
+    On Error GoTo 0
+    Application.Calculation = xlCalculationAutomatic
+    Application.ScreenUpdating = True
+    Application.DisplayAlerts = True
+    MsgBox "Błąd podczas analizy ZWZP:" & vbCrLf & vbCrLf & _
+           Err.Number & " - " & Err.Description, vbCritical, "ZWZP – błąd"
+
+End Sub
+
+
+' ==============================================================================
+' FUNKCJE POMOCNICZE ZWZP: NORMALIZACJA I DOPASOWANIE PRACODAWCÓW
+' ==============================================================================
+
+Function CleanNazwaFirmy(ByVal txt As String) As String
+    Dim res As String
+    Dim znaki As Variant
+    Dim z As Variant
+    Dim formy As Variant
+    Dim f As Variant
+
+    res = UsunPolskieZnaki(UCase(Trim(GetStr(txt))))
+    If res = "" Then
+        CleanNazwaFirmy = ""
+        Exit Function
+    End If
+
+    znaki = Array(".", ",", "-", ChrW(8211), ChrW(8212), Chr(34), "'", "/", "\", "(", ")", ";", ":", "&")
+    For Each z In znaki
+        res = Replace(res, CStr(z), " ")
+    Next z
+
+    Do While InStr(res, "  ") > 0
+        res = Replace(res, "  ", " ")
+    Loop
+
+    res = " " & Trim(res) & " "
+
+    formy = Array( _
+        " SPOLKA Z OGRANICZONA ODPOWIEDZIALNOSCIA ", _
+        " SPOLKA KOMANDYTOWO AKCYJNA ", _
+        " SPOLKA KOMANDYTOWA ", _
+        " SPOLKA AKCYJNA ", _
+        " SPOLKA JAWNA ", _
+        " SPOLKA CYWILNA ", _
+        " SPOLKA PARTNERSKA ", _
+        " SP Z O O ", _
+        " SP Z OO ", _
+        " Z O O ", _
+        " S K A ", " SKA ", _
+        " S A ", " SA ", _
+        " S C ", " SC ", _
+        " SP K ", " SP J ", " SP P ", _
+        " P P H U ", " PPHU ", _
+        " F H U ", " FHU ", _
+        " P H U ", " PHU ", _
+        " P U H ", " PUH ", _
+        " F H ", " FH ", _
+        " P H ", " PH ", _
+        " SP ")
+
+    For Each f In formy
+        res = Replace(res, CStr(f), "  ")
+    Next f
+
+    Do While InStr(res, "  ") > 0
+        res = Replace(res, "  ", " ")
+    Loop
+
+    CleanNazwaFirmy = Trim(res)
+End Function
+
+Function UsunPolskieZnaki(ByVal txt As String) As String
+    Dim res As String
+    res = txt
+    res = Replace(res, ChrW(260), "A") ' Ą
+    res = Replace(res, ChrW(262), "C") ' Ć
+    res = Replace(res, ChrW(280), "E") ' Ę
+    res = Replace(res, ChrW(321), "L") ' Ł
+    res = Replace(res, ChrW(323), "N") ' Ń
+    res = Replace(res, ChrW(211), "O") ' Ó
+    res = Replace(res, ChrW(346), "S") ' Ś
+    res = Replace(res, ChrW(377), "Z") ' Ź
+    res = Replace(res, ChrW(379), "Z") ' Ż
+    UsunPolskieZnaki = res
+End Function
+
+Function CzyPracodawcaZajety(ByVal nazwaB04 As String, ByVal colSEE18 As Collection) As Boolean
+    Dim item As Variant
+    Dim nazwaS18 As String
+
+    If nazwaB04 = "" Or colSEE18 Is Nothing Then Exit Function
+
+    For Each item In colSEE18
+        nazwaS18 = CStr(item)
+        If nazwaS18 <> "" Then
+            If nazwaB04 = nazwaS18 Then
+                CzyPracodawcaZajety = True
+                Exit Function
+            End If
+
+            If CzyWszystkieSlowaW(nazwaB04, nazwaS18) Or CzyWszystkieSlowaW(nazwaS18, nazwaB04) Then
+                CzyPracodawcaZajety = True
+                Exit Function
+            End If
+        End If
+    Next item
+
+    CzyPracodawcaZajety = False
+End Function
+
+Function CzyWszystkieSlowaW(ByVal zrodlo As String, ByVal cel As String) As Boolean
+    Dim slowa() As String
+    Dim s As Long
+    Dim slowo As String
+    Dim celOtoczony As String
+    Dim licznikSlow As Long
+
+    If zrodlo = "" Or cel = "" Then Exit Function
+
+    celOtoczony = " " & cel & " "
+    slowa = Split(zrodlo, " ")
+    licznikSlow = 0
+
+    For s = LBound(slowa) To UBound(slowa)
+        slowo = Trim(slowa(s))
+        If Len(slowo) >= 3 Then
+            licznikSlow = licznikSlow + 1
+            If InStr(1, celOtoczony, " " & slowo & " ", vbTextCompare) = 0 Then
+                CzyWszystkieSlowaW = False
+                Exit Function
+            End If
+        End If
+    Next s
+
+    CzyWszystkieSlowaW = (licznikSlow > 0)
+End Function
